@@ -1,5 +1,6 @@
 """First local contest loop for tasks with a verified integer-vector contract."""
 import argparse
+import hashlib
 import itertools
 import json
 import random
@@ -8,6 +9,7 @@ from pathlib import Path
 
 from model.client import propose
 from runner.sandbox import execute
+from submission.adapter import reconcile
 
 
 def valid(data, bounds):
@@ -33,10 +35,14 @@ def run(args):
     if not task_id.isdecimal():
         raise ValueError("Expected a numeric task directory")
     statement = (task / "statement.md").read_text()
-    oracle = task / f"{task_id}-correct.py"
-    opened = {path.stem: path for path in sorted(task.glob(f"{task_id}-[0-9]*.py"))}
-    if not oracle.is_file() or not opened:
-        raise ValueError("This runner requires Python solutions and a Python oracle")
+    oracles = [p for p in task.glob(f"{task_id}-correct.*") if p.suffix in {".py", ".cpp"}]
+    opened = {
+        path.stem: path for path in sorted(task.iterdir())
+        if path.suffix in {".py", ".cpp"} and re.fullmatch(rf"{task_id}-[0-9]+", path.stem)
+    }
+    if len(oracles) != 1 or not opened:
+        raise ValueError("Expected one Python or C++ oracle and numbered solutions")
+    oracle = oracles[0]
     bounds = [tuple(map(int, value.split(":"))) for value in args.bounds.split(",")]
     if any(len(pair) != 2 or pair[0] > pair[1] for pair in bounds):
         raise ValueError("Expected one ordered min:max range per field")
@@ -46,7 +52,7 @@ def run(args):
     def check(data):
         if not valid(data, bounds):
             return
-        data = " ".join(data.split()) + "\n"
+        data = ("\n" if args.one_per_line else " ").join(data.split()) + "\n"
         if data in tried:
             return
         tried.add(data)
@@ -58,7 +64,8 @@ def run(args):
             if status == "error" or (status == "ok" and actual.split() != expected.split()):
                 (args.output / f"{pair}.in").write_text(data)
                 (args.output / f"{pair}.json").write_text(json.dumps({
-                    "pair": pair, "status": "runtime_error" if status == "error" else "wrong_answer",
+                    "pair": pair, "input_sha256": hashlib.sha256(data.encode()).hexdigest(),
+                    "status": "runtime_error" if status == "error" else "wrong_answer",
                     "expected": expected.decode(errors="replace"),
                     "actual": actual.decode(errors="replace"),
                 }, indent=2))
@@ -88,7 +95,11 @@ def replay(args):
     if not re.fullmatch(rf"{re.escape(task.name)}-[0-9]+", pair):
         raise ValueError("Input filename must identify a pair in this task")
     data = args.input.read_text()
-    for source in (task / f"{task.name}-correct.py", task / f"{pair}.py"):
+    for stem in (f"{task.name}-correct", pair):
+        sources = [p for p in task.glob(f"{stem}.*") if p.suffix in {".py", ".cpp"}]
+        if len(sources) != 1:
+            raise ValueError(f"Expected one source for {stem}")
+        source = sources[0]
         status, output = execute(source, data, args.timeout)
         print(f"{source.name}: {status} {output.decode(errors='replace').strip()}")
 
@@ -100,6 +111,7 @@ def main():
     search.add_argument("--tasks", required=True, type=Path)
     search.add_argument("--bounds", required=True, help="Verified independent integer bounds, e.g. 1:10,0:5")
     search.add_argument("--output", required=True, type=Path)
+    search.add_argument("--one-per-line", action="store_true", help="Write each integer on its own line")
     search.add_argument("--inputs", type=int, default=30)
     search.add_argument("--seed", type=int, default=0)
     search.add_argument("--timeout", type=float, default=5)
@@ -109,7 +121,13 @@ def main():
     reproduction.add_argument("--tasks", required=True, type=Path)
     reproduction.add_argument("--input", required=True, type=Path)
     reproduction.add_argument("--timeout", type=float, default=5)
+    submission = commands.add_parser("submit", help="Explicitly submit or reconcile a saved finding")
+    submission.add_argument("--client", required=True, type=Path)
+    submission.add_argument("--input", required=True, type=Path)
     args = parser.parse_args()
+    if args.command == "submit":
+        print(json.dumps(reconcile(args.client, args.input), ensure_ascii=False))
+        return
     if args.command == "replay":
         replay(args)
         return
