@@ -12,12 +12,15 @@ def propose(statement, source, tried, limit):
         "Propose a new boundary or structure absent from the tested examples.\n"
         f"Statement:\n{statement}\nCode:\n{source}\nTried:\n{tried}"
     )
+    payload = {
+        "model": "Qwen/Qwen3-Coder-Next",
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    if limit is not None:
+        payload["max_tokens"] = limit
     request = urllib.request.Request(
         "https://hack-contest.hse-hack-club.ru/v1/chat/completions",
-        data=json.dumps({
-            "model": "Qwen/Qwen3-Coder-Next", "max_tokens": limit,
-            "messages": [{"role": "user", "content": prompt}],
-        }).encode(),
+        data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json",
                  "Authorization": "Bearer " + os.environ["TEAM_API_KEY"]},
     )

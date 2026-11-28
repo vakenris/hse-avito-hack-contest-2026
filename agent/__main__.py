@@ -10,6 +10,7 @@ from pathlib import Path
 from model.client import propose
 from runner.sandbox import execute
 from submission.adapter import reconcile
+from tasks import rows
 
 
 def valid(data, bounds):
@@ -20,8 +21,7 @@ def valid(data, bounds):
     )
 
 
-def candidates(statement, bounds, seed):
-    yield from re.findall(r"\*\*Ввод\*\*\s*```[^\n]*\n(.*?)```", statement, re.S)
+def candidates(bounds, seed):
     for edge in itertools.product(*(sorted({low, min(low + 1, high), high}) for low, high in bounds)):
         yield " ".join(map(str, edge)) + "\n"
     randomizer = random.Random(seed)
@@ -50,9 +50,14 @@ def run(args):
     tried = set()
 
     def check(data):
-        if not valid(data, bounds):
-            return
-        data = ("\n" if args.one_per_line else " ").join(data.split()) + "\n"
+        if args.max_rows is not None:
+            data = rows.normalize(data, bounds, args.max_rows)
+            if data is None:
+                return
+        else:
+            if not valid(data, bounds):
+                return
+            data = ("\n" if args.one_per_line else " ").join(data.split()) + "\n"
         if data in tried:
             return
         tried.add(data)
@@ -72,7 +77,10 @@ def run(args):
                 print(f"{pair}: found_local", flush=True)
                 del opened[pair]
 
-    for data in itertools.islice(candidates(statement, bounds, args.seed), args.inputs):
+    examples = re.findall(r"\*\*Ввод\*\*\s*```[^\n]*\n(.*?)```", statement, re.S)
+    generated = (rows.generate(bounds, args.max_rows, args.seed) if args.max_rows is not None
+                 else candidates(bounds, args.seed))
+    for data in itertools.islice(itertools.chain(examples, generated), args.inputs):
         if not opened:
             break
         check(data)
@@ -111,12 +119,14 @@ def main():
     search.add_argument("--tasks", required=True, type=Path)
     search.add_argument("--bounds", required=True, help="Verified independent integer bounds, e.g. 1:10,0:5")
     search.add_argument("--output", required=True, type=Path)
-    search.add_argument("--one-per-line", action="store_true", help="Write each integer on its own line")
+    layouts = search.add_mutually_exclusive_group()
+    layouts.add_argument("--one-per-line", action="store_true", help="Write each integer on its own line")
+    layouts.add_argument("--max-rows", type=int, help="Use a count header and up to this many rows")
     search.add_argument("--inputs", type=int, default=30)
     search.add_argument("--seed", type=int, default=0)
     search.add_argument("--timeout", type=float, default=5)
     search.add_argument("--requests", type=int, default=0)
-    search.add_argument("--max-tokens", type=int, default=512)
+    search.add_argument("--max-tokens", type=int, help="Optional cap per Qwen response")
     reproduction = commands.add_parser("replay")
     reproduction.add_argument("--tasks", required=True, type=Path)
     reproduction.add_argument("--input", required=True, type=Path)
@@ -131,8 +141,10 @@ def main():
     if args.command == "replay":
         replay(args)
         return
-    if args.inputs < 0 or args.requests < 0 or args.max_tokens <= 0 or args.timeout <= 0:
+    if args.inputs < 0 or args.requests < 0 or (args.max_tokens is not None and args.max_tokens <= 0) or args.timeout <= 0:
         parser.error("Search budgets must be nonnegative and execution limits positive")
+    if args.max_rows is not None and not 1 <= args.max_rows <= 1_000_000:
+        parser.error("--max-rows must be between 1 and 1000000")
     run(args)
 
 
